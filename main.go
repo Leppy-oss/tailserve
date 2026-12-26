@@ -424,7 +424,7 @@ func printSnapshot(snapshot status.Snapshot, showAll bool) error {
 	var shownRows []status.Row
 	hiddenCount := 0
 	for _, row := range snapshot.Rows {
-		if row.State == status.NotAllowed && !showAll {
+		if (row.State == status.NotAllowed || row.State == status.Excluded) && !showAll {
 			hiddenCount++
 			continue
 		}
@@ -450,7 +450,7 @@ func printSnapshot(snapshot status.Snapshot, showAll bool) error {
 	}
 
 	if hiddenCount > 0 {
-		fmt.Printf("\n%d more Services are not allowed by any Rule: run `tailserve status --all` to list them.\n", hiddenCount)
+		fmt.Printf("\n%d more Services are not allowed by any Rule or run from an excluded folder: run `tailserve status --all` to list them.\n", hiddenCount)
 	}
 	if snapshot.RuleCount == 0 && snapshot.ConfigError == "" {
 		fmt.Println("\nNothing is allowed yet: run `tailserve allow` to pick the Services to serve.")

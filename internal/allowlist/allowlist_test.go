@@ -73,3 +73,67 @@ func TestRangeDoesNotUnlockLockedPort(t *testing.T) {
 		t.Errorf("Decide(9229) = %+v, want Locked", decision)
 	}
 }
+
+func TestExcludedFoldersBeatRules(t *testing.T) {
+	list := New([]Rule{{Process: "node"}}, nil)
+	list.ExcludedFolders = []string{"/home/me/.treehouse", "/srv/agents"}
+
+	tests := []struct {
+		name   string
+		folder string
+		want   Verdict
+	}{
+		{"inside an excluded folder", "/home/me/.treehouse/repo-1a2b/3/repo", Excluded},
+		{"the excluded folder itself", "/home/me/.treehouse", Excluded},
+		{"second excluded folder", "/srv/agents/x", Excluded},
+		{"sibling sharing the name prefix", "/home/me/.treehouse-old/repo", Allowed},
+		{"normal checkout", "/home/me/code/app", Allowed},
+		{"unknown folder", "", Allowed},
+		{"unclean folder is cleaned", "/home/me/code/../.treehouse/x", Excluded},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			decision := list.DecideIn(3919, "node", test.folder)
+			if decision.Verdict != test.want {
+				t.Errorf("DecideIn(%q) = %+v, want verdict %d", test.folder, decision, test.want)
+			}
+			if test.want == Excluded && decision.Reason != ExcludedReason {
+				t.Errorf("DecideIn(%q) reason = %q, want %q", test.folder, decision.Reason, ExcludedReason)
+			}
+		})
+	}
+
+	if decision := list.DecideIn(443, "node", "/home/me/.treehouse/x"); decision.Verdict != Reserved {
+		t.Errorf("a Dashboard port stays Reserved, got %+v", decision)
+	}
+}
+
+func TestNewExcludesTreehouseByDefault(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	list := New([]Rule{{Process: "node"}}, nil)
+	if decision := list.DecideIn(3919, "node", "/home/me/.treehouse/a/b"); decision.Verdict != Excluded {
+		t.Errorf("DecideIn() under ~/.treehouse = %+v, want Excluded", decision)
+	}
+}
+
+func TestParseExcludedFolder(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	valid := map[string]string{
+		"~/.treehouse":    "/home/me/.treehouse",
+		"~/.treehouse/":   "/home/me/.treehouse",
+		"~":               "/home/me",
+		"/srv/agents//x/": "/srv/agents/x",
+		" /srv/a ":        "/srv/a",
+	}
+	for text, want := range valid {
+		got, err := ParseExcludedFolder(text)
+		if err != nil || got != want {
+			t.Errorf("ParseExcludedFolder(%q) = %q, %v; want %q", text, got, err, want)
+		}
+	}
+	for _, text := range []string{"", "relative/dir", "~other/dir", "/"} {
+		if got, err := ParseExcludedFolder(text); err == nil {
+			t.Errorf("ParseExcludedFolder(%q) = %q, want an error", text, got)
+		}
+	}
+}

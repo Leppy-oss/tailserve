@@ -1,9 +1,14 @@
 package dashboard
 
 import (
+	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marcomontalbano/tailserve/internal/discovery"
 	"github.com/marcomontalbano/tailserve/internal/status"
@@ -57,7 +62,8 @@ func TestReachableLinksAndGroups(t *testing.T) {
 func TestHandlerRendersLinks(t *testing.T) {
 	t.Setenv("HOME", "/Users/me")
 	snapshot := status.Snapshot{Hostname: "machine.tailnet.ts.net", Rows: []status.Row{
-		{Service: discovery.Service{Port: 5173, ProcessName: "node", Tool: "vite", Folder: "/Users/me/marcomontalbano.github.io/packages/website", Repository: websiteRepository}, State: status.Served, Detail: "https://m:5173"},
+		{Service: discovery.Service{Port: 5173, PID: 4242, ProcessName: "node", Tool: "vite", Folder: "/Users/me/marcomontalbano.github.io/packages/website", Repository: websiteRepository}, State: status.Served, Detail: "https://m:5173"},
+		{Service: discovery.Service{Port: 4321, PID: 4343, ProcessName: "node", Tool: "astro dev"}, State: status.ServedOutsideTailserve, Detail: "https://m:8443"},
 	}}
 	recorder := httptest.NewRecorder()
 	Handler(func() status.Snapshot { return snapshot }, false).ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
@@ -70,12 +76,15 @@ func TestHandlerRendersLinks(t *testing.T) {
 		`<span class="visually-hidden">(opens in a new tab)</span>`,
 		`<span class="name">marcomontalbano.github.io</span>`,
 		`<span class="location">packages/website</span>`,
-		`<span class="port">5173</span>`,
-		`<span class="tool">vite</span>`,
-		`href="https://github.com/marcomontalbano/marcomontalbano.github.io" target="_blank" rel="noopener" aria-label="Open marcomontalbano/marcomontalbano.github.io on github.com (opens in a new tab)"`,
+		`<button type="button" class="remove" data-pid="4242" data-port="5173"`,
 	} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("the page is missing %q:\n%s", expected, body)
+		}
+	}
+	for _, clutter := range []string{`class="port"`, `class="tool"`, "icon-button", "github.com/marcomontalbano/marcomontalbano.github.io", "served outside tailserve"} {
+		if strings.Contains(body, clutter) {
+			t.Errorf("the page still shows %q", clutter)
 		}
 	}
 }
@@ -191,5 +200,76 @@ func TestWithCode(t *testing.T) {
 		if got := string(withCode(text)); got != want {
 			t.Errorf("withCode(%q) = %q, want %q", text, got, want)
 		}
+	}
+}
+
+// removeRequest posts a Remove for pid and port the way the page's button does.
+func removeRequest(handler http.Handler, query string, withHeader bool) *httptest.ResponseRecorder {
+	request := httptest.NewRequest("POST", "/remove?"+query, nil)
+	if withHeader {
+		request.Header.Set(removeHeader, "1")
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestRemoveStopsOnlyTheListedPid(t *testing.T) {
+	var stopped []int
+	previous := terminate
+	terminate = func(pid int) error { stopped = append(stopped, pid); return nil }
+	defer func() { terminate = previous }()
+
+	snapshot := status.Snapshot{Rows: []status.Row{
+		{Service: discovery.Service{Port: 21300, PID: 4242, ProcessName: "python3.12"}, State: status.Served, Detail: "https://m:21300"},
+		{Service: discovery.Service{Port: 21301, PID: 4343, ProcessName: "python3.12"}, State: status.Served, Detail: "https://m:21301"},
+	}}
+	handler := Handler(func() status.Snapshot { return snapshot }, false)
+
+	for _, test := range []struct {
+		name       string
+		query      string
+		withHeader bool
+		wantStatus int
+	}{
+		{"listed pid and port", "pid=4242&port=21300", true, http.StatusNoContent},
+		{"pid of another port", "pid=4242&port=21301", true, http.StatusNotFound},
+		{"unlisted pid", "pid=1234&port=21300", true, http.StatusNotFound},
+		{"init", "pid=1&port=21300", true, http.StatusBadRequest},
+		{"not a number", "pid=x&port=21300", true, http.StatusBadRequest},
+		{"no Dashboard header", "pid=4343&port=21301", false, http.StatusForbidden},
+	} {
+		if got := removeRequest(handler, test.query, test.withHeader).Code; got != test.wantStatus {
+			t.Errorf("%s: status %d, want %d", test.name, got, test.wantStatus)
+		}
+	}
+	if !slices.Equal(stopped, []int{4242}) {
+		t.Errorf("stopped %v, want only [4242]", stopped)
+	}
+	get := httptest.NewRecorder()
+	handler.ServeHTTP(get, httptest.NewRequest("GET", "/remove?pid=4343&port=21301", nil))
+	if get.Code != http.StatusForbidden || !slices.Equal(stopped, []int{4242}) {
+		t.Errorf("a GET Remove gave %d and stopped %v", get.Code, stopped)
+	}
+}
+
+func TestRemoveEndsARealProcess(t *testing.T) {
+	process := exec.Command("sleep", "60")
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- process.Wait() }()
+	defer process.Process.Kill()
+
+	snapshot := status.Snapshot{Rows: []status.Row{{Service: discovery.Service{Port: 21300, PID: process.Process.Pid, ProcessName: "sleep"}, State: status.Served, Detail: "https://m:21300"}}}
+	query := fmt.Sprintf("pid=%d&port=21300", process.Process.Pid)
+	if got := removeRequest(Handler(func() status.Snapshot { return snapshot }, false), query, true).Code; got != http.StatusNoContent {
+		t.Fatalf("Remove answered %d", got)
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the process is still running after Remove")
 	}
 }

@@ -20,6 +20,8 @@ const (
 	NotAllowed             State = "not allowed"
 	Locked                 State = "locked"
 	Reserved               State = "reserved"
+	// Excluded means the Service runs from an excluded folder, such as an agent worktree; Detail says so.
+	Excluded State = "excluded"
 	// NotServed means the Service is allowed, but something keeps it off the tailnet; Detail says what.
 	NotServed State = "not served"
 )
@@ -73,7 +75,7 @@ func Describe(services []discovery.Service, list allowlist.Allowlist, outsideSer
 			continue
 		}
 
-		decision := list.Decide(service.Port, service.ProcessName)
+		decision := list.DecideIn(service.Port, service.ProcessName, service.Folder)
 		switch decision.Verdict {
 		case allowlist.Allowed:
 			if usedTailnetPorts[service.Port] {
@@ -87,6 +89,8 @@ func Describe(services []discovery.Service, list allowlist.Allowlist, outsideSer
 			rows = append(rows, Row{Service: service, State: Locked, Detail: decision.Reason})
 		case allowlist.Reserved:
 			rows = append(rows, Row{Service: service, State: Reserved, Detail: decision.Reason})
+		case allowlist.Excluded:
+			rows = append(rows, Row{Service: service, State: Excluded, Detail: decision.Reason})
 		}
 	}
 	return rows

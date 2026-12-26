@@ -1,7 +1,9 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/marcomontalbano/tailserve/internal/allowlist"
@@ -97,5 +99,46 @@ func TestParseDashboardLocalPort(t *testing.T) {
 		if loadedConfig.DashboardLocalPort != want {
 			t.Errorf("Parse(%q).DashboardLocalPort = %d, want %d", content, loadedConfig.DashboardLocalPort, want)
 		}
+	}
+}
+
+func TestParseExcludedFolders(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	for content, want := range map[string][]string{
+		"":                          {"/home/me/.treehouse"},
+		"[exclude]\n":               {"/home/me/.treehouse"},
+		"[exclude]\nfolders = []\n": {},
+		"[exclude]\nfolders = [\"~/a\", \"/b\"]\n": {"/home/me/a", "/b"},
+	} {
+		loadedConfig, err := Parse([]byte(content))
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", content, err)
+		}
+		if got := loadedConfig.Allowlist.ExcludedFolders; !slices.Equal(got, want) {
+			t.Errorf("Parse(%q).ExcludedFolders = %v, want %v", content, got, want)
+		}
+	}
+	for _, content := range []string{"[exclude]\nfolders = [\"relative\"]\n", "[exclude]\nfolders = [\"/\"]\n", "[exclude]\nfolder = []\n"} {
+		if _, err := Parse([]byte(content)); err == nil {
+			t.Errorf("Parse() accepted:\n%s", content)
+		}
+	}
+}
+
+func TestEditKeepsExcludedFolders(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[exclude]\nfolders = []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AddRule(path, allowlist.Rule{Process: "node"}); err != nil {
+		t.Fatal(err)
+	}
+	loadedConfig, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loadedConfig.Allowlist.ExcludedFolders; len(got) != 0 {
+		t.Errorf("an empty [exclude] folders list came back as %v after AddRule", got)
 	}
 }

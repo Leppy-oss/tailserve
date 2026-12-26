@@ -8,8 +8,11 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/marcomontalbano/tailserve/internal/status"
 )
@@ -38,6 +41,8 @@ type group struct {
 // link is one Service on the Dashboard.
 type link struct {
 	Port uint16
+	// PID is the process the Remove button stops.
+	PID int
 	// Name is the Repository name, else the folder name, else "<tool> on <port>".
 	Name string
 	// Location is the path inside the Repository, "/ (repo root)" at its root, or the folder outside any Repository.
@@ -68,6 +73,10 @@ type link struct {
 // When isOnThisMachine, the page links each Service at localhost instead of its tailnet address.
 func Handler(currentSnapshot func() status.Snapshot, isOnThisMachine bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == removePath {
+			removeService(w, request, currentSnapshot())
+			return
+		}
 		if request.URL.Path != "/" {
 			http.NotFound(w, request)
 			return
@@ -77,6 +86,50 @@ func Handler(currentSnapshot func() status.Snapshot, isOnThisMachine bool) http.
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = page.Execute(w, pageData{TailscaleProblem: snapshot.TailscaleError, Groups: groupByOwner(links)})
 	})
+}
+
+// removePath is the endpoint behind each row's Remove button.
+const removePath = "/remove"
+
+// removeHeader must be sent with a Remove request. A page on another origin cannot add it
+// without a CORS preflight, which the Dashboard never answers, so it cannot forge a Remove.
+const removeHeader = "X-Tailserve-Remove"
+
+// terminate stops the process pid; tests replace it.
+var terminate = func(pid int) error {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return process.Signal(syscall.SIGTERM)
+}
+
+// removeService stops the one process named by the pid and port query values, and only
+// when snapshot still lists a Service with exactly that pair, so a stale or made-up
+// PID, or one the OS has since given to another process on another port, is refused.
+func removeService(w http.ResponseWriter, request *http.Request, snapshot status.Snapshot) {
+	if request.Method != http.MethodPost || request.Header.Get(removeHeader) != "1" {
+		http.Error(w, "Remove needs a POST from the Dashboard", http.StatusForbidden)
+		return
+	}
+	pid, pidErr := strconv.Atoi(request.URL.Query().Get("pid"))
+	port, portErr := strconv.ParseUint(request.URL.Query().Get("port"), 10, 16)
+	if pidErr != nil || portErr != nil || pid <= 1 || pid == os.Getpid() {
+		http.Error(w, "Remove needs the pid and port of a listed Service", http.StatusBadRequest)
+		return
+	}
+	listed := slices.ContainsFunc(snapshot.Rows, func(row status.Row) bool {
+		return row.Service.PID == pid && row.Service.Port == uint16(port)
+	})
+	if !listed {
+		http.Error(w, "No listed Service has that pid and port", http.StatusNotFound)
+		return
+	}
+	if err := terminate(pid); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // dashboardLinks lists the Served Services of rows, and the allowed ones that are
@@ -93,6 +146,7 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 		service := row.Service
 		serviceLink := link{
 			Port:               service.Port,
+			PID:                service.PID,
 			Name:               cmp.Or(service.FolderName(), fmt.Sprintf("%s on %d", service.ToolName(), service.Port)),
 			Location:           service.ShortFolder(),
 			Tool:               service.ToolName(),

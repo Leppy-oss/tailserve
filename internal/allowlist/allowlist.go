@@ -2,7 +2,10 @@
 package allowlist
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -27,6 +30,46 @@ func ReservedPortReason(port uint16) string {
 // DefaultLockedPorts are locked on every machine: remote access, file sharing,
 // debuggers and databases, which would hand out control or data if served.
 var DefaultLockedPorts = []uint16{22, 139, 445, 548, 2345, 3306, 3389, 5432, 5900, 6379, 9229, 27017}
+
+// DefaultExcludedFolderNames are the folders, relative to the home folder, whose
+// processes are never served: the disposable worktrees that coding agents run test servers in.
+var DefaultExcludedFolderNames = []string{".treehouse"}
+
+// ExcludedReason is the reason `tailserve status` shows for a Service run from an excluded folder.
+const ExcludedReason = "agent worktree, not served"
+
+// DefaultExcludedFolders returns DefaultExcludedFolderNames inside the home folder, or nothing when it is unknown.
+func DefaultExcludedFolders() []string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+	folders := make([]string, 0, len(DefaultExcludedFolderNames))
+	for _, name := range DefaultExcludedFolderNames {
+		folders = append(folders, filepath.Join(home, name))
+	}
+	return folders
+}
+
+// ParseExcludedFolder reads an absolute folder, or one starting with "~" for the home folder, into a clean absolute path.
+func ParseExcludedFolder(text string) (string, error) {
+	folder := strings.TrimSpace(text)
+	if folder == "~" || strings.HasPrefix(folder, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("invalid excluded folder %q: the home folder is unknown", text)
+		}
+		folder = filepath.Join(home, folder[1:])
+	}
+	if !filepath.IsAbs(folder) {
+		return "", fmt.Errorf("invalid excluded folder %q: not an absolute path or a path starting with ~/", text)
+	}
+	folder = filepath.Clean(folder)
+	if folder == string(filepath.Separator) {
+		return "", errors.New(`invalid excluded folder "/": it would exclude every Service`)
+	}
+	return folder, nil
+}
 
 // PortRange is an inclusive range of TCP ports; a single port has First == Last.
 type PortRange struct {
@@ -116,9 +159,13 @@ type Allowlist struct {
 	Rules []Rule
 	// LockedPorts holds DefaultLockedPorts and the ports the config adds to them.
 	LockedPorts map[uint16]bool
+	// ExcludedFolders are clean absolute paths: a Service whose working folder is
+	// inside one is never served, whatever the Rules say.
+	ExcludedFolders []string
 }
 
-// New builds an Allowlist whose Locked ports are the defaults plus extraLockedPorts.
+// New builds an Allowlist whose Locked ports are the defaults plus extraLockedPorts,
+// and whose excluded folders are DefaultExcludedFolders.
 func New(rules []Rule, extraLockedPorts []uint16) Allowlist {
 	lockedPorts := map[uint16]bool{}
 	for _, port := range DefaultLockedPorts {
@@ -127,7 +174,7 @@ func New(rules []Rule, extraLockedPorts []uint16) Allowlist {
 	for _, port := range extraLockedPorts {
 		lockedPorts[port] = true
 	}
-	return Allowlist{Rules: rules, LockedPorts: lockedPorts}
+	return Allowlist{Rules: rules, LockedPorts: lockedPorts, ExcludedFolders: DefaultExcludedFolders()}
 }
 
 // Verdict is the outcome of checking a Service against the Allowlist.
@@ -142,6 +189,8 @@ const (
 	Locked
 	// Reserved means the Dashboard uses the port.
 	Reserved
+	// Excluded means the Service runs from an excluded folder, so no Rule can serve it.
+	Excluded
 )
 
 // Decision is a Verdict with the reason a person reads in `tailserve status`.
@@ -150,10 +199,33 @@ type Decision struct {
 	Reason  string
 }
 
-// Decide checks the Service on port, run by processName, against the Allowlist.
+// IsExcluded reports whether folder is one of the ExcludedFolders or inside one.
+// An unknown (empty) folder is never excluded.
+func (a Allowlist) IsExcluded(folder string) bool {
+	if folder == "" {
+		return false
+	}
+	folder = filepath.Clean(folder)
+	for _, excluded := range a.ExcludedFolders {
+		if folder == excluded || strings.HasPrefix(folder, strings.TrimSuffix(excluded, string(filepath.Separator))+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Decide checks the Service on port, run by processName from an unknown folder, against the Allowlist.
 func (a Allowlist) Decide(port uint16, processName string) Decision {
+	return a.DecideIn(port, processName, "")
+}
+
+// DecideIn checks the Service on port, run by processName from folder, against the Allowlist.
+func (a Allowlist) DecideIn(port uint16, processName, folder string) Decision {
 	if reason := ReservedPortReason(port); reason != "" {
 		return Decision{Verdict: Reserved, Reason: reason}
+	}
+	if a.IsExcluded(folder) {
+		return Decision{Verdict: Excluded, Reason: ExcludedReason}
 	}
 
 	var matchingRules []Rule

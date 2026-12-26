@@ -39,6 +39,9 @@ const header = `# tailserve config. Nothing is served until a Rule below allows 
 #
 # [dashboard]
 # local_port = 7171    # the Dashboard at http://localhost:7171; 0 turns it off; applies at the next start
+#
+# [exclude]
+# folders = ["~/.treehouse"]  # a Service run from inside these folders is never served, whatever the Rules say; the default is ~/.treehouse, [] turns it off
 `
 
 // DefaultDashboardLocalPort is the port of the Dashboard on this machine when the config names none.
@@ -88,6 +91,13 @@ type configFile struct {
 	Allow     []ruleEntry     `toml:"allow,omitempty"`
 	Locked    *lockedTable    `toml:"locked,omitempty"`
 	Dashboard *dashboardTable `toml:"dashboard,omitempty"`
+	Exclude   *excludeTable   `toml:"exclude,omitempty"`
+}
+
+// excludeTable is the [exclude] table.
+type excludeTable struct {
+	// Folders is nil when the file does not set it, so the default applies; an empty list excludes nothing.
+	Folders []string `toml:"folders"`
 }
 
 // dashboardTable is the [dashboard] table.
@@ -168,7 +178,18 @@ func (file configFile) allowlist() (allowlist.Allowlist, error) {
 		}
 		lockedPorts = append(lockedPorts, uint16(port))
 	}
-	return allowlist.New(rules, lockedPorts), nil
+	list := allowlist.New(rules, lockedPorts)
+	if file.Exclude != nil && file.Exclude.Folders != nil {
+		list.ExcludedFolders = make([]string, 0, len(file.Exclude.Folders))
+		for _, text := range file.Exclude.Folders {
+			folder, err := allowlist.ParseExcludedFolder(text)
+			if err != nil {
+				return allowlist.Allowlist{}, fmt.Errorf("[exclude] folders: %w", err)
+			}
+			list.ExcludedFolders = append(list.ExcludedFolders, folder)
+		}
+	}
+	return list, nil
 }
 
 func parseRule(entry ruleEntry) (allowlist.Rule, error) {

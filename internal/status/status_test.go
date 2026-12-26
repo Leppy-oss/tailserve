@@ -63,3 +63,30 @@ func TestMarkNotServedAndServedPorts(t *testing.T) {
 		t.Errorf("MarkNotServed() changed a Service served outside tailserve: %+v", rows[2])
 	}
 }
+
+func TestDescribeExcludesAgentWorktrees(t *testing.T) {
+	list := allowlist.New([]allowlist.Rule{{Process: "node"}}, nil)
+	list.ExcludedFolders = []string{"/home/me/.treehouse"}
+	services := []discovery.Service{
+		{Port: 3919, ProcessName: "node", Folder: "/home/me/.treehouse/sciolto-1a2b/3/sciolto"},
+		{Port: 5173, ProcessName: "node", Folder: "/home/me/code/app"},
+		{Port: 5174, ProcessName: "node"},
+		{Port: 5180, ProcessName: "node", Folder: "/home/me/.treehouse/x"},
+	}
+	outsideServes := []tailnet.Serve{{LocalPort: 5180, TailnetPort: 5180, URL: "https://machine.tailnet.ts.net:5180"}}
+
+	rows := Describe(services, list, outsideServes, nil, "machine.tailnet.ts.net")
+
+	want := []State{Excluded, Served, Served, ServedOutsideTailserve}
+	for index, row := range rows {
+		if row.State != want[index] {
+			t.Errorf("port %d: state %q, want %q", row.Service.Port, row.State, want[index])
+		}
+	}
+	if rows[0].Detail != "agent worktree, not served" {
+		t.Errorf("excluded detail = %q", rows[0].Detail)
+	}
+	if got := ServedPorts(rows); !slices.Equal(got, []uint16{5173, 5174}) {
+		t.Errorf("ServedPorts() = %v, want [5173 5174]", got)
+	}
+}
