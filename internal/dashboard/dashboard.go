@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/marcomontalbano/tailserve/internal/discovery"
 	"github.com/marcomontalbano/tailserve/internal/status"
 )
 
@@ -22,8 +23,8 @@ var pageSource string
 
 var page = template.Must(template.New("dashboard").Funcs(template.FuncMap{"withCode": withCode}).Parse(pageSource))
 
-// localOnlyGroupName titles the group of Services whose Repository has no remote, or that run outside any Repository.
-const localOnlyGroupName = "Local only"
+// servicesGroupName titles the one group the Dashboard lists every Service in.
+const servicesGroupName = "Services"
 
 // pageData is what the Dashboard template renders.
 type pageData struct {
@@ -32,7 +33,7 @@ type pageData struct {
 	Groups           []group
 }
 
-// group is the Services of one Repository owner, such as "marcomontalbano", or of localOnlyGroupName.
+// group is a titled list of Services.
 type group struct {
 	Name  string
 	Links []link
@@ -43,7 +44,7 @@ type link struct {
 	Port uint16
 	// PID is the process the Remove button stops.
 	PID int
-	// Name is the Repository name, else the folder name, else "<tool> on <port>".
+	// Name is the served page title, else the script the process runs, else the Repository name, else the folder name, else "<tool> on <port>".
 	Name string
 	// Location is the path inside the Repository, "/ (repo root)" at its root, or the folder outside any Repository.
 	Location string
@@ -64,14 +65,12 @@ type link struct {
 	// NotServedReason says why tailserve could not put this allowed Service on the tailnet;
 	// empty when it is served, or when the Tailscale problem notice already explains it.
 	NotServedReason string
-
-	// groupName is the group the link belongs to.
-	groupName string
 }
 
 // Handler serves the Dashboard for the Snapshot that currentSnapshot returns at each request.
 // When isOnThisMachine, the page links each Service at localhost instead of its tailnet address.
 func Handler(currentSnapshot func() status.Snapshot, isOnThisMachine bool) http.Handler {
+	titles := newTitleCache()
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == removePath {
 			removeService(w, request, currentSnapshot())
@@ -82,9 +81,9 @@ func Handler(currentSnapshot func() status.Snapshot, isOnThisMachine bool) http.
 			return
 		}
 		snapshot := currentSnapshot()
-		links := dashboardLinks(snapshot.Rows, isOnThisMachine, snapshot.TailscaleError != "")
+		links := dashboardLinks(snapshot.Rows, isOnThisMachine, snapshot.TailscaleError != "", titles.lookup)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = page.Execute(w, pageData{TailscaleProblem: snapshot.TailscaleError, Groups: groupByOwner(links)})
+		_ = page.Execute(w, pageData{TailscaleProblem: snapshot.TailscaleError, Groups: singleGroup(links)})
 	})
 }
 
@@ -137,7 +136,8 @@ func removeService(w http.ResponseWriter, request *http.Request, snapshot status
 // together. When isOnThisMachine, each link opens the Service at localhost instead
 // of its tailnet address, which works even for a NotServed one. hasTailscaleProblem
 // leaves out the reason of NotServed links, since the page explains it once.
-func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool) []link {
+// titleOf returns the served page title of a Service, or "" when it has none.
+func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool, titleOf func(discovery.Service) string) []link {
 	var links []link
 	for _, row := range rows {
 		if row.State != status.Served && row.State != status.ServedOutsideTailserve && row.State != status.NotServed {
@@ -153,7 +153,6 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 			Folder:             service.ShortFolder(),
 			URL:                row.Detail,
 			IsOutsideTailserve: row.State == status.ServedOutsideTailserve,
-			groupName:          localOnlyGroupName,
 		}
 		if row.State == status.NotServed {
 			serviceLink.URL = ""
@@ -168,7 +167,6 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 			serviceLink.Name = repository.Name
 			serviceLink.Location = cmp.Or(service.PathInRepository(), "/ (repo root)")
 			if repository.WebURL != "" {
-				serviceLink.groupName = repository.Owner
 				serviceLink.RepositoryURL = repository.WebURL
 				serviceLink.RepositoryFullName = repository.Owner + "/" + repository.Name
 				if repositoryURL, err := url.Parse(repository.WebURL); err == nil {
@@ -176,6 +174,7 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 				}
 			}
 		}
+		serviceLink.Name = cmp.Or(titleOf(service), service.Script, serviceLink.Name)
 		links = append(links, serviceLink)
 	}
 
@@ -195,27 +194,12 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 	return links
 }
 
-// groupByOwner splits links by Repository owner, sorted by name, with the local only group last.
-func groupByOwner(links []link) []group {
-	var groups []group
-	for _, serviceLink := range links {
-		index := slices.IndexFunc(groups, func(existing group) bool { return existing.Name == serviceLink.groupName })
-		if index < 0 {
-			groups = append(groups, group{Name: serviceLink.groupName})
-			index = len(groups) - 1
-		}
-		groups[index].Links = append(groups[index].Links, serviceLink)
+// singleGroup lists every link in one group, in the order given.
+func singleGroup(links []link) []group {
+	if len(links) == 0 {
+		return nil
 	}
-	slices.SortFunc(groups, func(a, b group) int {
-		if (a.Name == localOnlyGroupName) != (b.Name == localOnlyGroupName) {
-			if a.Name == localOnlyGroupName {
-				return 1
-			}
-			return -1
-		}
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return groups
+	return []group{{Name: servicesGroupName, Links: links}}
 }
 
 // withCode escapes text for the page, turning each `quoted` part into a <code>

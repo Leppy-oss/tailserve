@@ -21,6 +21,8 @@ type Service struct {
 	Repository *Repository
 	// Tool is what the process runs, with its subcommand, such as "astro dev"; empty when unknown.
 	Tool string
+	// Script is the file name of the script the process runs, such as "server.py"; empty when unknown.
+	Script string
 }
 
 // ToolName returns the Tool, or the Process name when the Tool is unknown.

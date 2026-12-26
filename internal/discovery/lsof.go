@@ -24,6 +24,7 @@ type processDetails struct {
 	folder     string
 	repository *Repository
 	tool       string
+	script     string
 }
 
 // processKey identifies a process; the name guards against a PID reused by another program.
@@ -58,6 +59,7 @@ func (s *LsofScanner) Scan(ctx context.Context) ([]Service, error) {
 		services[index].Folder = details.folder
 		services[index].Repository = details.repository
 		services[index].Tool = details.tool
+		services[index].Script = details.script
 	}
 	return services, nil
 }
@@ -107,6 +109,7 @@ func (s *LsofScanner) updateDetails(ctx context.Context, services []Service) err
 		details := processDetails{folder: folder, repository: findRepository(folder)}
 		if arguments, err := processArguments(key.pid); err == nil {
 			details.tool = toolOf(arguments)
+			details.script = scriptOf(arguments)
 		}
 		s.detailsByProcess[key] = details
 	}

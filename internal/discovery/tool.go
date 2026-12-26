@@ -3,6 +3,7 @@ package discovery
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -51,4 +52,21 @@ func packageInNodeModules(path string) string {
 		return parts[0] + "/" + parts[1]
 	}
 	return parts[0]
+}
+
+// scriptExtensions are the file types scriptOf takes for a script.
+var scriptExtensions = []string{".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".tsx", ".rb", ".php", ".pl", ".sh", ".lua", ".jar", ".go"}
+
+// scriptOf returns the file name of the first script in a command line, such as
+// "server.py" for `python3 -u /srv/app/server.py --port 8000`, or "" when it runs none.
+func scriptOf(arguments []string) string {
+	for index, argument := range arguments {
+		if index == 0 || strings.HasPrefix(argument, "-") {
+			continue
+		}
+		if slices.Contains(scriptExtensions, strings.ToLower(filepath.Ext(argument))) {
+			return filepath.Base(argument)
+		}
+	}
+	return ""
 }
