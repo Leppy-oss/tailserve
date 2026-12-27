@@ -78,6 +78,7 @@ func TestHandlerRendersLinks(t *testing.T) {
 		`<span class="name">marcomontalbano.github.io</span>`,
 		`<span class="location">packages/website</span>`,
 		`<button type="button" class="remove" data-pid="4242" data-port="5173"`,
+		"<span></span>\n            <button type=\"button\" class=\"remove\" data-pid=\"4343\"",
 		`<span class="tool">vite</span>`,
 		`<span class="port">5173</span>`,
 		`<span class="tool">astro dev</span>`,
