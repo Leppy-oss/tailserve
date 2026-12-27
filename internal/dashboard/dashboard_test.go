@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -20,37 +21,42 @@ var websiteRepository = &discovery.Repository{Root: "/Users/me/marcomontalbano.g
 // scratchRepository has no remote.
 var scratchRepository = &discovery.Repository{Root: "/Users/me/scratch", Name: "scratch"}
 
-func TestLinksAreNamedByTitleThenScriptThenRepository(t *testing.T) {
+func TestReachableLinksAndGroups(t *testing.T) {
 	t.Setenv("HOME", "/Users/me")
-	titles := map[uint16]string{5174: "Docs preview", 9001: "Scratch board"}
-	titleOf := func(service discovery.Service) string { return titles[service.Port] }
 	rows := []status.Row{
-		{Service: discovery.Service{Port: 9000, ProcessName: "python3", Script: "server.py", Folder: "/Users/me/scratch", Repository: scratchRepository}, State: status.Served, Detail: "https://m:9000"},
-		{Service: discovery.Service{Port: 9001, ProcessName: "python3", Script: "server.py"}, State: status.Served, Detail: "https://m:9001"},
-		{Service: discovery.Service{Port: 5174, ProcessName: "node", Tool: "vite", Script: "dev.mjs", Folder: "/Users/me/marcomontalbano.github.io/packages/website", Repository: websiteRepository}, State: status.Served, Detail: "https://m:5174"},
-		{Service: discovery.Service{Port: 5173, ProcessName: "node", Tool: "astro dev", Folder: "/Users/me/marcomontalbano.github.io", Repository: websiteRepository}, State: status.ServedOutsideTailserve, Detail: "https://m:5173"},
+		{Service: discovery.Service{Port: 9000, ProcessName: "python3"}, State: status.Served, Detail: "https://m:9000"},
+		{Service: discovery.Service{Port: 5174, ProcessName: "node", Tool: "vite", Folder: "/Users/me/marcomontalbano.github.io/packages/website", Repository: websiteRepository}, State: status.Served, Detail: "https://m:5174"},
 		{Service: discovery.Service{Port: 3000, ProcessName: "ruby", Folder: "/Users/me/blog"}, State: status.NotAllowed},
-		{Service: discovery.Service{Port: 8080, ProcessName: "bun"}, State: status.Served, Detail: "https://m:8080"},
+		{Service: discovery.Service{Port: 5173, ProcessName: "node", Tool: "astro dev", Folder: "/Users/me/marcomontalbano.github.io", Repository: websiteRepository}, State: status.ServedOutsideTailserve, Detail: "https://m:5173"},
+		{Service: discovery.Service{Port: 8080, ProcessName: "bun", Folder: "/Users/me/scratch", Repository: scratchRepository}, State: status.Served, Detail: "https://m:8080"},
+		{Service: discovery.Service{Port: 3001, ProcessName: "node", Tool: "serve", Folder: "/Users/me/poc"}, State: status.Served, Detail: "https://m:3001"},
 	}
 
-	groups := singleGroup(dashboardLinks(rows, false, false, titleOf))
+	groups := groupByOwner(dashboardLinks(rows, false, false, func(discovery.Service) string { return "" }))
 
-	if len(groups) != 1 || groups[0].Name != "Services" {
-		t.Fatalf("got groups %+v, want one group named Services", groups)
+	want := []group{
+		{Name: "marcomontalbano", Links: []link{
+			{Port: 5173, Name: "marcomontalbano.github.io", Location: "/ (repo root)", Tool: "astro dev", Folder: "~/marcomontalbano.github.io", URL: "https://m:5173", RepositoryURL: "https://github.com/marcomontalbano/marcomontalbano.github.io", RepositoryHost: "github.com", RepositoryFullName: "marcomontalbano/marcomontalbano.github.io", IsOutsideTailserve: true, groupName: "marcomontalbano"},
+			{Port: 5174, Name: "marcomontalbano.github.io", Location: "packages/website", Tool: "vite", Folder: "~/marcomontalbano.github.io/packages/website", URL: "https://m:5174", RepositoryURL: "https://github.com/marcomontalbano/marcomontalbano.github.io", RepositoryHost: "github.com", RepositoryFullName: "marcomontalbano/marcomontalbano.github.io", groupName: "marcomontalbano"},
+		}},
+		{Name: localOnlyGroupName, Links: []link{
+			{Port: 3001, Name: "poc", Location: "~/poc", Tool: "serve", Folder: "~/poc", URL: "https://m:3001", groupName: localOnlyGroupName},
+			{Port: 8080, Name: "scratch", Location: "/ (repo root)", Tool: "bun", Folder: "~/scratch", URL: "https://m:8080", groupName: localOnlyGroupName},
+			{Port: 9000, Name: "python3 on 9000", Tool: "python3", URL: "https://m:9000", groupName: localOnlyGroupName},
+		}},
 	}
-	var got []string
-	for _, serviceLink := range groups[0].Links {
-		got = append(got, fmt.Sprintf("%d=%s", serviceLink.Port, serviceLink.Name))
+	if len(groups) != len(want) {
+		t.Fatalf("got %d groups, want %d: %+v", len(groups), len(want), groups)
 	}
-	want := []string{
-		"5173=marcomontalbano.github.io",
-		"5174=Docs preview",
-		"9000=server.py",
-		"8080=bun on 8080",
-		"9001=Scratch board",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("link names = %v, want %v", got, want)
+	for groupIndex := range want {
+		if groups[groupIndex].Name != want[groupIndex].Name || len(groups[groupIndex].Links) != len(want[groupIndex].Links) {
+			t.Fatalf("group %d = %+v, want %+v", groupIndex, groups[groupIndex], want[groupIndex])
+		}
+		for linkIndex := range want[groupIndex].Links {
+			if got := groups[groupIndex].Links[linkIndex]; got != want[groupIndex].Links[linkIndex] {
+				t.Errorf("group %q link %d =\n%+v\nwant\n%+v", want[groupIndex].Name, linkIndex, got, want[groupIndex].Links[linkIndex])
+			}
+		}
 	}
 }
 
@@ -66,20 +72,22 @@ func TestHandlerRendersLinks(t *testing.T) {
 	body := recorder.Body.String()
 	for _, expected := range []string{
 		`<title>tailserve</title>`,
-		`<h2 id="group-0">Services<span class="count">2</span></h2>`,
+		`<h2 id="group-0">marcomontalbano<span class="count">1</span></h2>`,
 		`<a class="service" href="https://m:5173" target="_blank" rel="noopener">`,
 		`<span class="visually-hidden">(opens in a new tab)</span>`,
 		`<span class="name">marcomontalbano.github.io</span>`,
 		`<span class="location">packages/website</span>`,
 		`<button type="button" class="remove" data-pid="4242" data-port="5173"`,
+		`<span class="tool">vite</span>`,
+		`<span class="port">5173</span>`,
+		`<span class="tool">astro dev</span>`,
+		`<span class="port">4321</span>`,
+		`served outside tailserve`,
+		`class="icon-button repository" href="https://github.com/marcomontalbano/marcomontalbano.github.io"`,
+		`<h2 id="group-1">Local only<span class="count">1</span></h2>`,
 	} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("the page is missing %q:\n%s", expected, body)
-		}
-	}
-	for _, clutter := range []string{`class="port"`, `class="tool"`, "icon-button", "github.com/marcomontalbano/marcomontalbano.github.io", "served outside tailserve"} {
-		if strings.Contains(body, clutter) {
-			t.Errorf("the page still shows %q", clutter)
 		}
 	}
 }
@@ -266,5 +274,34 @@ func TestRemoveEndsARealProcess(t *testing.T) {
 	case <-exited:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the process is still running after Remove")
+	}
+}
+
+func TestLinksAreNamedByTitleThenScriptThenRepositoryThenFolder(t *testing.T) {
+	t.Setenv("HOME", "/Users/me")
+	titles := map[uint16]string{5174: "Docs preview", 9001: "Scratch board"}
+	titleOf := func(service discovery.Service) string { return titles[service.Port] }
+	rows := []status.Row{
+		{Service: discovery.Service{Port: 9000, ProcessName: "python3", Script: "server.py", Folder: "/Users/me/scratch", Repository: scratchRepository}, State: status.Served, Detail: "https://m:9000"},
+		{Service: discovery.Service{Port: 9001, ProcessName: "python3", Script: "server.py", Folder: "/Users/me"}, State: status.Served, Detail: "https://m:9001"},
+		{Service: discovery.Service{Port: 5174, ProcessName: "node", Tool: "vite", Script: "dev.mjs", Folder: "/Users/me/marcomontalbano.github.io/packages/website", Repository: websiteRepository}, State: status.Served, Detail: "https://m:5174"},
+		{Service: discovery.Service{Port: 5173, ProcessName: "node", Tool: "astro dev", Folder: "/Users/me/marcomontalbano.github.io", Repository: websiteRepository}, State: status.ServedOutsideTailserve, Detail: "https://m:5173"},
+		{Service: discovery.Service{Port: 8080, ProcessName: "bun", Folder: "/Users/me"}, State: status.Served, Detail: "https://m:8080"},
+	}
+
+	got := map[uint16]string{}
+	for _, serviceLink := range dashboardLinks(rows, false, false, titleOf) {
+		got[serviceLink.Port] = serviceLink.Name
+	}
+
+	want := map[uint16]string{
+		5173: "marcomontalbano.github.io",
+		5174: "Docs preview",
+		9000: "server.py",
+		9001: "Scratch board",
+		8080: "bun on 8080",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("link names = %v, want %v", got, want)
 	}
 }

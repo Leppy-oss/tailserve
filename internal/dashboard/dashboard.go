@@ -23,8 +23,8 @@ var pageSource string
 
 var page = template.Must(template.New("dashboard").Funcs(template.FuncMap{"withCode": withCode}).Parse(pageSource))
 
-// servicesGroupName titles the one group the Dashboard lists every Service in.
-const servicesGroupName = "Services"
+// localOnlyGroupName titles the group of Services whose Repository has no remote, or that run outside any Repository.
+const localOnlyGroupName = "Local only"
 
 // pageData is what the Dashboard template renders.
 type pageData struct {
@@ -33,7 +33,7 @@ type pageData struct {
 	Groups           []group
 }
 
-// group is a titled list of Services.
+// group is the Services of one Repository owner, such as "marcomontalbano", or of localOnlyGroupName.
 type group struct {
 	Name  string
 	Links []link
@@ -65,6 +65,9 @@ type link struct {
 	// NotServedReason says why tailserve could not put this allowed Service on the tailnet;
 	// empty when it is served, or when the Tailscale problem notice already explains it.
 	NotServedReason string
+
+	// groupName is the group the link belongs to.
+	groupName string
 }
 
 // Handler serves the Dashboard for the Snapshot that currentSnapshot returns at each request.
@@ -83,7 +86,7 @@ func Handler(currentSnapshot func() status.Snapshot, isOnThisMachine bool) http.
 		snapshot := currentSnapshot()
 		links := dashboardLinks(snapshot.Rows, isOnThisMachine, snapshot.TailscaleError != "", titles.lookup)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = page.Execute(w, pageData{TailscaleProblem: snapshot.TailscaleError, Groups: singleGroup(links)})
+		_ = page.Execute(w, pageData{TailscaleProblem: snapshot.TailscaleError, Groups: groupByOwner(links)})
 	})
 }
 
@@ -147,12 +150,13 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 		serviceLink := link{
 			Port:               service.Port,
 			PID:                service.PID,
-			Name:               cmp.Or(service.FolderName(), fmt.Sprintf("%s on %d", service.ToolName(), service.Port)),
+			Name:               cmp.Or(folderLabel(service), fmt.Sprintf("%s on %d", service.ToolName(), service.Port)),
 			Location:           service.ShortFolder(),
 			Tool:               service.ToolName(),
 			Folder:             service.ShortFolder(),
 			URL:                row.Detail,
 			IsOutsideTailserve: row.State == status.ServedOutsideTailserve,
+			groupName:          localOnlyGroupName,
 		}
 		if row.State == status.NotServed {
 			serviceLink.URL = ""
@@ -167,6 +171,7 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 			serviceLink.Name = repository.Name
 			serviceLink.Location = cmp.Or(service.PathInRepository(), "/ (repo root)")
 			if repository.WebURL != "" {
+				serviceLink.groupName = repository.Owner
 				serviceLink.RepositoryURL = repository.WebURL
 				serviceLink.RepositoryFullName = repository.Owner + "/" + repository.Name
 				if repositoryURL, err := url.Parse(repository.WebURL); err == nil {
@@ -194,12 +199,27 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 	return links
 }
 
-// singleGroup lists every link in one group, in the order given.
-func singleGroup(links []link) []group {
-	if len(links) == 0 {
-		return nil
+// groupByOwner splits links by Repository owner, sorted by name, with the local only group last.
+func groupByOwner(links []link) []group {
+	var groups []group
+	for _, serviceLink := range links {
+		index := slices.IndexFunc(groups, func(existing group) bool { return existing.Name == serviceLink.groupName })
+		if index < 0 {
+			groups = append(groups, group{Name: serviceLink.groupName})
+			index = len(groups) - 1
+		}
+		groups[index].Links = append(groups[index].Links, serviceLink)
 	}
-	return []group{{Name: servicesGroupName, Links: links}}
+	slices.SortFunc(groups, func(a, b group) int {
+		if (a.Name == localOnlyGroupName) != (b.Name == localOnlyGroupName) {
+			if a.Name == localOnlyGroupName {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return groups
 }
 
 // withCode escapes text for the page, turning each `quoted` part into a <code>
@@ -220,4 +240,13 @@ func withCode(text string) template.HTML {
 		}
 	}
 	return template.HTML(html.String())
+}
+
+// folderLabel is the name of the Service's working folder, or "" when that is the home folder,
+// whose name is only the user name and says nothing about what the Service is.
+func folderLabel(service discovery.Service) string {
+	if service.ShortFolder() == "~" {
+		return ""
+	}
+	return service.FolderName()
 }
