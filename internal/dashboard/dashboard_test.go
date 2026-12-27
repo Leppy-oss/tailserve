@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -70,6 +71,9 @@ func TestHandlerRendersLinks(t *testing.T) {
 	Handler(func() status.Snapshot { return snapshot }, false).ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
 
 	body := recorder.Body.String()
+	if !regexp.MustCompile(`<span></span>\s*<button type="button" class="remove" data-pid="4343"`).MatchString(body) {
+		t.Errorf("a row without a repository link must keep an empty cell before its Remove button:\n%s", body)
+	}
 	for _, expected := range []string{
 		`<title>tailserve</title>`,
 		`<h2 id="group-0">marcomontalbano<span class="count">1</span></h2>`,
@@ -78,7 +82,6 @@ func TestHandlerRendersLinks(t *testing.T) {
 		`<span class="name">marcomontalbano.github.io</span>`,
 		`<span class="location">packages/website</span>`,
 		`<button type="button" class="remove" data-pid="4242" data-port="5173"`,
-		"<span></span>\n            <button type=\"button\" class=\"remove\" data-pid=\"4343\"",
 		`<span class="tool">vite</span>`,
 		`<span class="port">5173</span>`,
 		`<span class="tool">astro dev</span>`,
