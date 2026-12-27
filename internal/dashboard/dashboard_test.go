@@ -37,12 +37,12 @@ func TestReachableLinksAndGroups(t *testing.T) {
 
 	want := []group{
 		{Name: "marcomontalbano", Links: []link{
-			{Port: 5173, Name: "marcomontalbano.github.io", Location: "/ (repo root)", Tool: "astro dev", Folder: "~/marcomontalbano.github.io", URL: "https://m:5173", RepositoryURL: "https://github.com/marcomontalbano/marcomontalbano.github.io", RepositoryHost: "github.com", RepositoryFullName: "marcomontalbano/marcomontalbano.github.io", IsOutsideTailserve: true, groupName: "marcomontalbano"},
-			{Port: 5174, Name: "marcomontalbano.github.io", Location: "packages/website", Tool: "vite", Folder: "~/marcomontalbano.github.io/packages/website", URL: "https://m:5174", RepositoryURL: "https://github.com/marcomontalbano/marcomontalbano.github.io", RepositoryHost: "github.com", RepositoryFullName: "marcomontalbano/marcomontalbano.github.io", groupName: "marcomontalbano"},
+			{Port: 5173, Name: "astro dev in marcomontalbano.github.io", Location: "/ (repo root)", Tool: "astro dev", Folder: "~/marcomontalbano.github.io", URL: "https://m:5173", RepositoryURL: "https://github.com/marcomontalbano/marcomontalbano.github.io", RepositoryHost: "github.com", RepositoryFullName: "marcomontalbano/marcomontalbano.github.io", IsOutsideTailserve: true, groupName: "marcomontalbano"},
+			{Port: 5174, Name: "vite in marcomontalbano.github.io", Location: "packages/website", Tool: "vite", Folder: "~/marcomontalbano.github.io/packages/website", URL: "https://m:5174", RepositoryURL: "https://github.com/marcomontalbano/marcomontalbano.github.io", RepositoryHost: "github.com", RepositoryFullName: "marcomontalbano/marcomontalbano.github.io", groupName: "marcomontalbano"},
 		}},
 		{Name: localOnlyGroupName, Links: []link{
-			{Port: 3001, Name: "poc", Location: "~/poc", Tool: "serve", Folder: "~/poc", URL: "https://m:3001", groupName: localOnlyGroupName},
-			{Port: 8080, Name: "scratch", Location: "/ (repo root)", Tool: "bun", Folder: "~/scratch", URL: "https://m:8080", groupName: localOnlyGroupName},
+			{Port: 3001, Name: "serve in poc", Location: "~/poc", Tool: "serve", Folder: "~/poc", URL: "https://m:3001", groupName: localOnlyGroupName},
+			{Port: 8080, Name: "bun in scratch", Location: "/ (repo root)", Tool: "bun", Folder: "~/scratch", URL: "https://m:8080", groupName: localOnlyGroupName},
 			{Port: 9000, Name: "python3 on 9000", Tool: "python3", URL: "https://m:9000", groupName: localOnlyGroupName},
 		}},
 	}
@@ -79,7 +79,7 @@ func TestHandlerRendersLinks(t *testing.T) {
 		`<h2 id="group-0">marcomontalbano<span class="count">1</span></h2>`,
 		`<a class="service" href="https://m:5173" target="_blank" rel="noopener">`,
 		`<span class="visually-hidden">(opens in a new tab)</span>`,
-		`<span class="name">marcomontalbano.github.io</span>`,
+		`<span class="name">vite in marcomontalbano.github.io</span>`,
 		`<span class="location">packages/website</span>`,
 		`<button type="button" class="remove" data-pid="4242" data-port="5173"`,
 		`<span class="tool">vite</span>`,
@@ -281,7 +281,7 @@ func TestRemoveEndsARealProcess(t *testing.T) {
 	}
 }
 
-func TestLinksAreNamedByTitleThenScriptThenRepositoryThenFolder(t *testing.T) {
+func TestLinksAreNamedByTitleThenProgramAndFolder(t *testing.T) {
 	t.Setenv("HOME", "/Users/me")
 	titles := map[uint16]string{5174: "Docs preview", 9001: "Scratch board"}
 	titleOf := func(service discovery.Service) string { return titles[service.Port] }
@@ -299,9 +299,9 @@ func TestLinksAreNamedByTitleThenScriptThenRepositoryThenFolder(t *testing.T) {
 	}
 
 	want := map[uint16]string{
-		5173: "marcomontalbano.github.io",
+		5173: "astro dev in marcomontalbano.github.io",
 		5174: "Docs preview",
-		9000: "server.py",
+		9000: "server.py in scratch",
 		9001: "Scratch board",
 		8080: "bun on 8080",
 	}

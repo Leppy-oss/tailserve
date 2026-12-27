@@ -44,7 +44,7 @@ type link struct {
 	Port uint16
 	// PID is the process the Remove button stops.
 	PID int
-	// Name is the served page title, else the script the process runs, else the Repository name, else the folder name, else "<tool> on <port>".
+	// Name is set by serviceName.
 	Name string
 	// Location is the path inside the Repository, "/ (repo root)" at its root, or the folder outside any Repository.
 	Location string
@@ -150,7 +150,6 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 		serviceLink := link{
 			Port:               service.Port,
 			PID:                service.PID,
-			Name:               cmp.Or(folderLabel(service), fmt.Sprintf("%s on %d", service.ToolName(), service.Port)),
 			Location:           service.ShortFolder(),
 			Tool:               service.ToolName(),
 			Folder:             service.ShortFolder(),
@@ -168,7 +167,6 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 			serviceLink.URL = fmt.Sprintf("http://localhost:%d/", service.Port)
 		}
 		if repository := service.Repository; repository != nil {
-			serviceLink.Name = repository.Name
 			serviceLink.Location = cmp.Or(service.PathInRepository(), "/ (repo root)")
 			if repository.WebURL != "" {
 				serviceLink.groupName = repository.Owner
@@ -179,7 +177,7 @@ func dashboardLinks(rows []status.Row, isOnThisMachine, hasTailscaleProblem bool
 				}
 			}
 		}
-		serviceLink.Name = cmp.Or(titleOf(service), service.Script, serviceLink.Name)
+		serviceLink.Name = serviceName(service, titleOf(service))
 		links = append(links, serviceLink)
 	}
 
@@ -242,11 +240,21 @@ func withCode(text string) template.HTML {
 	return template.HTML(html.String())
 }
 
-// folderLabel is the name of the Service's working folder, or "" when that is the home folder,
-// whose name is only the user name and says nothing about what the Service is.
-func folderLabel(service discovery.Service) string {
-	if service.ShortFolder() == "~" {
-		return ""
+// serviceName is the one rule that names every Service: its served page title, else the program it runs
+// with the folder it runs in ("server.py in scratch"), else the program with its port ("python3.12 on 21302").
+// The program is the script, else the tool, else the Process name. The home folder is no folder, since
+// its name is only the user name.
+func serviceName(service discovery.Service, title string) string {
+	if title != "" {
+		return title
 	}
-	return service.FolderName()
+	program := cmp.Or(service.Script, service.ToolName())
+	folder := service.FolderName()
+	if service.Repository != nil {
+		folder = service.Repository.Name
+	}
+	if folder == "" || service.ShortFolder() == "~" {
+		return fmt.Sprintf("%s on %d", program, service.Port)
+	}
+	return program + " in " + folder
 }
